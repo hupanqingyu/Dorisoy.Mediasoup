@@ -757,8 +757,17 @@ namespace Dorisoy.Meeting.Client.Views
             foreach (var kvp in _strokeElements)
             {
                 var element = kvp.Value;
-                var bounds = new Rect(Canvas.GetLeft(element), Canvas.GetTop(element),
-                    element.RenderSize.Width, element.RenderSize.Height);
+                Rect bounds;
+                
+                if(element is Polyline polyline)
+                {
+                    bounds = CalculatePolylineBounds(polyline);
+                }
+                else
+                {
+                    bounds = new Rect(Canvas.GetLeft(element), Canvas.GetTop(element),
+                        element.RenderSize.Width, element.RenderSize.Height);
+                }
 
                 // 扩展检测范围
                 bounds.Inflate(hitRadius, hitRadius);
@@ -1410,6 +1419,38 @@ namespace Dorisoy.Meeting.Client.Views
             }
         }
 
+        #endregion
+
+        #region 私有方法
+        /// <summary>
+        /// 计算 Polyline 的边界
+        /// </summary>
+        private static Rect CalculatePolylineBounds(Polyline polyline)
+        {
+            if(polyline.Points == null || polyline.Points.Count == 0)
+            {
+                return Rect.Empty;
+            }
+
+            double minX = double.MaxValue;
+            double minY = double.MaxValue;
+            double maxX = double.MinValue;
+            double maxY = double.MinValue;
+
+            foreach(var point in polyline.Points)
+            {
+                if(point.X < minX)
+                    minX = point.X;
+                if(point.Y < minY)
+                    minY = point.Y;
+                if(point.X > maxX)
+                    maxX = point.X;
+                if(point.Y > maxY)
+                    maxY = point.Y;
+            }
+
+            return new Rect(minX, minY, maxX - minX, maxY - minY);
+        }
         #endregion
     }
 }
