@@ -142,16 +142,17 @@
                                         <Grid MinWidth="200"
                                               MinHeight="150">
                                             <!-- 视频画面，支持镜像 -->
-                                            <Image Source="{Binding VideoFrame}"
+                                            <Viewbox>
+                                                <Image Source="{Binding VideoFrame}"
                                                    Stretch="UniformToFill"
                                                    RenderOptions.BitmapScalingMode="HighQuality"
                                                    RenderOptions.EdgeMode="Aliased"
                                                    RenderTransformOrigin="0.5,0.5">
-                                                <Image.RenderTransform>
-                                                    <ScaleTransform ScaleX="{Binding HorizontalScale}" 
-                                                                    ScaleY="{Binding VerticalScale}"/>
-                                                </Image.RenderTransform>
-                                            </Image>
+                                                    <Image.RenderTransform>
+                                                        <ScaleTransform ScaleX="{Binding HorizontalScale}" ScaleY="{Binding VerticalScale}"/>
+                                                    </Image.RenderTransform>
+                                                </Image>
+                                            </Viewbox>
 
                                             <!-- 无视频时的占位符 -->
                                             <StackPanel HorizontalAlignment="Center"
