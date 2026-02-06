@@ -201,7 +201,7 @@ namespace Dorisoy.Meeting.Client.Views
         }
 
         #endregion
-
+            
         #region 绘制逻辑
 
         private void DrawingCanvas_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -758,15 +758,25 @@ namespace Dorisoy.Meeting.Client.Views
             {
                 var element = kvp.Value;
                 Rect bounds;
-                
+
                 if(element is Polyline polyline)
                 {
-                    bounds = CalculatePolylineBounds(polyline);
+                    if(IsPointNearPolyline(polyline, point, hitRadius))
+                    {
+                        toRemove.Add(kvp.Key);
+                    }
                 }
                 else
                 {
                     bounds = new Rect(Canvas.GetLeft(element), Canvas.GetTop(element),
                         element.RenderSize.Width, element.RenderSize.Height);
+
+                    bounds.Inflate(hitRadius, hitRadius);
+
+                    if(bounds.Contains(point))
+                    {
+                        toRemove.Add(kvp.Key);
+                    }
                 }
 
                 // 扩展检测范围
@@ -1423,33 +1433,62 @@ namespace Dorisoy.Meeting.Client.Views
 
         #region 私有方法
         /// <summary>
-        /// 计算 Polyline 的边界
+        /// 判断点是否接近线段
         /// </summary>
-        private static Rect CalculatePolylineBounds(Polyline polyline)
+        /// <param name="polyline"></param>
+        /// <param name="point"></param>
+        /// <param name="tolerance"></param>
+        /// <returns></returns>
+        private static bool IsPointNearPolyline(Polyline polyline, Point point, double tolerance)
         {
-            if(polyline.Points == null || polyline.Points.Count == 0)
+            if(polyline.Points == null || polyline.Points.Count < 2)
+                return false;
+
+            for(int i = 0; i < polyline.Points.Count - 1; i++)
             {
-                return Rect.Empty;
+                var start = polyline.Points[i];
+                var end = polyline.Points[i + 1];
+
+                // 计算点到线段的距离
+                if(DistancePointToSegment(point, start, end) <= tolerance)
+                    return true;
             }
 
-            double minX = double.MaxValue;
-            double minY = double.MaxValue;
-            double maxX = double.MinValue;
-            double maxY = double.MinValue;
+            return false;
+        }
+        /// <summary>
+        /// 计算点到线段的距离
+        /// </summary>
+        /// <param name="point"></param>
+        /// <param name="segmentStart"></param>
+        /// <param name="segmentEnd"></param>
+        /// <returns></returns>
+        private static double DistancePointToSegment(Point point, Point segmentStart, Point segmentEnd)
+        {
+            var dx = segmentEnd.X - segmentStart.X;
+            var dy = segmentEnd.Y - segmentStart.Y;
+            var lengthSquared = dx * dx + dy * dy;
 
-            foreach(var point in polyline.Points)
-            {
-                if(point.X < minX)
-                    minX = point.X;
-                if(point.Y < minY)
-                    minY = point.Y;
-                if(point.X > maxX)
-                    maxX = point.X;
-                if(point.Y > maxY)
-                    maxY = point.Y;
-            }
+            if(lengthSquared == 0)
+                return Distance(point, segmentStart); // 线段退化为点
 
-            return new Rect(minX, minY, maxX - minX, maxY - minY);
+            var t = Math.Max(0, Math.Min(1, ((point.X - segmentStart.X) * dx + (point.Y - segmentStart.Y) * dy) / lengthSquared));
+            var projection = new Point(
+                segmentStart.X + t * dx,
+                segmentStart.Y + t * dy
+            );
+
+            return Distance(point, projection);
+        }
+        /// <summary>
+        /// 计算两点之间的距离
+        /// </summary>
+        /// <param name="a"></param>
+        /// <param name="b"></param>
+        /// <returns></returns>
+        private static double Distance(Point a, Point b)
+        {
+            return Math.Sqrt(Math.Pow(a.X - b.X, 2) + Math.Pow(a.Y - b.Y, 2));
         }
         #endregion
     }
