@@ -48,7 +48,8 @@
 
                                 <!-- 文件消息 -->
                                 <StackPanel Orientation="Horizontal"
-                                            Visibility="{Binding MessageType, Converter={StaticResource FileMessageVisibilityConverter}}">
+                                            Visibility="{Binding MessageType, Converter={StaticResource FileMessageVisibilityConverter}}"
+                                            MouseLeftButtonDown="FileMessage_Click">
                                     <ui:SymbolIcon Symbol="Document24"
                                                    FontSize="24"
                                                    Foreground="White"

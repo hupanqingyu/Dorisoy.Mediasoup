@@ -1435,15 +1435,15 @@ namespace Dorisoy.Meeting.Client.Views
         /// <summary>
         /// 判断点是否接近线段
         /// </summary>
-        /// <param name="polyline"></param>
-        /// <param name="point"></param>
-        /// <param name="tolerance"></param>
+        /// <param name="polyline">折线对象</param>
+        /// <param name="point">需要检查的点</param>
+        /// <param name="tolerance">允许的最大距离阈值</param>
         /// <returns></returns>
         private static bool IsPointNearPolyline(Polyline polyline, Point point, double tolerance)
         {
             if(polyline.Points == null || polyline.Points.Count < 2)
                 return false;
-
+            // 遍历线段
             for(int i = 0; i < polyline.Points.Count - 1; i++)
             {
                 var start = polyline.Points[i];
@@ -1459,20 +1459,21 @@ namespace Dorisoy.Meeting.Client.Views
         /// <summary>
         /// 计算点到线段的距离
         /// </summary>
-        /// <param name="point"></param>
-        /// <param name="segmentStart"></param>
-        /// <param name="segmentEnd"></param>
+        /// <param name="point">目标点</param>
+        /// <param name="segmentStart">线段起始点</param>
+        /// <param name="segmentEnd">线段结束点</param>
         /// <returns></returns>
         private static double DistancePointToSegment(Point point, Point segmentStart, Point segmentEnd)
         {
             var dx = segmentEnd.X - segmentStart.X;
             var dy = segmentEnd.Y - segmentStart.Y;
             var lengthSquared = dx * dx + dy * dy;
-
+            // 处理线段长度为零的情况
             if(lengthSquared == 0)
                 return Distance(point, segmentStart); // 线段退化为点
-
+            // 计算投影点,却表投影点在线段范围内
             var t = Math.Max(0, Math.Min(1, ((point.X - segmentStart.X) * dx + (point.Y - segmentStart.Y) * dy) / lengthSquared));
+            // 计算投影点的位置
             var projection = new Point(
                 segmentStart.X + t * dx,
                 segmentStart.Y + t * dy
