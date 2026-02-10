@@ -1,15 +1,16 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Forms;
+using System.Windows.Media.Imaging;
+using Dorisoy.Meeting.Client.Models;
+using Dorisoy.Meeting.Client.WebRtc;
+using Dorisoy.Meeting.Client.WebRtc.Decoder;
+using Dorisoy.Meeting.Client.WebRtc.Encoder;
 using Microsoft.Extensions.Logging;
 using NAudio.Wave;
 using OpenCvSharp;
 using OpenCvSharp.WpfExtensions;
-using System.Collections.Concurrent;
-using System.Text.Json;
-using System.Windows;
-using System.Windows.Media.Imaging;
-using Dorisoy.Meeting.Client.Models;
-using Dorisoy.Meeting.Client.WebRtc;
-using Dorisoy.Meeting.Client.WebRtc.Encoder;
-using Dorisoy.Meeting.Client.WebRtc.Decoder;
 
 namespace Dorisoy.Meeting.Client.Services;
 
@@ -554,7 +555,7 @@ public class WebRtcService : IWebRtcService
                 var capturedHeight = height;
                 var capturedChannels = channels;
 
-                Application.Current?.Dispatcher.BeginInvoke(() =>
+                System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
                 {
                     try
                     {
@@ -951,7 +952,7 @@ public class WebRtcService : IWebRtcService
 
     /// <summary>
     /// 添加远端消费者（旧方法，使用共享的 recv transport）
-    /// 注意：多用户场景下应使用 AddConsumerForPeerAsync
+    /// 注意：多用户场景应使用 AddConsumerForPeerAsync
     /// </summary>
     public async Task AddConsumerAsync(string consumerId, string kind, object? rtpParameters)
     {
@@ -1600,7 +1601,7 @@ public class WebRtcService : IWebRtcService
         try
         {
             // 在 UI 线程更新
-            Application.Current?.Dispatcher.BeginInvoke(() =>
+            System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
             {
                 try
                 {
@@ -1997,11 +1998,14 @@ public class WebRtcService : IWebRtcService
         {
             _recordingOutputPath = outputPath;
             _isRecording = true;
-            
-            // TODO: 实现实际录制逻辑
-            // 可以使用 FFmpeg 或 OpenCV 将视频帧写入文件
+
+            // 取帧率（优先使用屏幕共享设置）
+            var fps = ScreenShareSettings?.FrameRate > 0 ? ScreenShareSettings.FrameRate : 15;
+            // 在后台线程运行录制，避免阻塞 UI
+            Task.Run(() => RecordScreen(outputPath, fps));
             // 音频可以使用 NAudio 录制
-            
+
+            OnConnectionStateChanged?.Invoke("recording_started");
             _logger.LogInformation("开始录制: {Path}", outputPath);
         }
         catch (Exception ex)
@@ -2013,6 +2017,8 @@ public class WebRtcService : IWebRtcService
         
         return Task.CompletedTask;
     }
+
+
     
     /// <summary>
     /// 停止录制
@@ -2029,10 +2035,9 @@ public class WebRtcService : IWebRtcService
         {
             _isRecording = false;
             
-            // TODO: 停止录制并保存文件
-            
             _logger.LogInformation("停止录制: {Path}", _recordingOutputPath);
             _recordingOutputPath = null;
+            OnConnectionStateChanged?.Invoke("recording_stopped");
         }
         catch (Exception ex)
         {
@@ -2042,6 +2047,117 @@ public class WebRtcService : IWebRtcService
         
         return Task.CompletedTask;
     }
+    /// <summary>
+    /// 录制屏幕
+    /// </summary>
+    /// <param name="outputPath"></param>
+    /// <param name="frameRate"></param>
+    private void RecordScreen(string outputPath, int frameRate)
+    {
+        _logger.LogInformation("RecordScreen:start -> {Path} @ {Fps}fps", outputPath, frameRate);
+
+        VideoWriter? writer = null;
+
+        try
+        {
+            // 获取主屏幕分辨率（依赖 System.Windows.Forms）
+            var screenBounds = Screen.PrimaryScreen.Bounds;
+            int width = screenBounds.Width;
+            int height = screenBounds.Height;
+
+            try
+            {
+                writer = new VideoWriter(
+                    outputPath,
+                    VideoWriter.FourCC('X', 'V', 'I', 'D'),
+                    frameRate,
+                    new OpenCvSharp.Size(width, height),
+                    true);
+            }
+            catch(Exception ex)
+            {
+                _logger.LogWarning(ex, "VideoWriter ctor failed for {Path}", outputPath);
+                writer = null;
+            }
+
+            if(writer == null || !writer.IsOpened())
+            {
+                _logger.LogError("无法打开 VideoWriter，录制取消。请确认 OpenCvSharp 的编码器支持与输出路径可写。");
+                return;
+            }
+
+            // 创建位图使用 System.Drawing.Bitmap 进行屏幕捕获
+            using var bitmap = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using var g = System.Drawing.Graphics.FromImage(bitmap);
+            
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            double frameIntervalMs = 1000.0 / Math.Max(1, frameRate);
+            long nextFrameTime = 0L;
+
+            while(_isRecording)
+            {
+                try
+                {
+                    // 控制帧率 - 如果捕获和编码太快，等待下一帧时间
+                    var elapsed = stopwatch.ElapsedMilliseconds;
+                    if(elapsed < nextFrameTime)
+                    {
+                        var sleepMs = (int)Math.Max(1, nextFrameTime - elapsed);
+                        Thread.Sleep(sleepMs);
+                    }
+
+                    // 拷贝屏幕
+                    g.CopyFromScreen(0, 0, 0, 0, bitmap.Size);
+                    // 锁定位图数据，获取指针
+                    var bmpData = bitmap.LockBits(
+                        new System.Drawing.Rectangle(0, 0, bitmap.Width, bitmap.Height),
+                        System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                        bitmap.PixelFormat);
+                    try
+                    {
+                        // Format32bppArgb -> 4通道 BGRA
+                        using var mat = new Mat(bitmap.Height, bitmap.Width, MatType.CV_8UC4, bmpData.Scan0, bmpData.Stride);
+                        // 转为 BGR
+                        using var bgrMat = new Mat();
+                        Cv2.CvtColor(mat, bgrMat, ColorConversionCodes.BGRA2BGR);
+                        lock(_videoCaptureLock)
+                        {
+                            writer.Write(bgrMat);
+                        }
+                    }
+                    finally
+                    {
+                        bitmap.UnlockBits(bmpData);
+                    }
+
+                    nextFrameTime += (long)Math.Round(frameIntervalMs);
+                }
+                catch(Exception ex)
+                {
+                    _logger.LogWarning(ex, "记录循环帧写入错误");
+                    Thread.Sleep(5);
+                }
+            }
+        }
+        catch(Exception ex)
+        {
+            _logger.LogError(ex, "屏幕录制失败");
+        }
+        finally
+        {
+            try
+            {
+                writer?.Release();
+                writer?.Dispose();
+                _logger.LogInformation("RecordScreen:stopped -> {Path}", outputPath);
+            }
+            catch(Exception ex)
+            {
+                _logger.LogWarning(ex, "释放 VideoWriter 失败");
+            }
+        }
+    }
+
 
     /// <summary>
     /// 释放资源 - 使用同步方式避免死锁
