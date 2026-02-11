@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Forms;
@@ -14,7 +15,7 @@ using OpenCvSharp.WpfExtensions;
 
 namespace Dorisoy.Meeting.Client.Services;
 
-/// <summary>
+/// <summary> 
 /// WebRTC 服务实现 - 使用 SIPSorcery + OpenCvSharp4 + NAudio
 /// </summary>
 public class WebRtcService : IWebRtcService
@@ -209,6 +210,14 @@ public class WebRtcService : IWebRtcService
     /// 接收 Transport
     /// </summary>
     public MediasoupTransport? RecvTransport => _recvTransport;
+    /// <summary>
+    /// 用于录制和合并的属性
+    /// </summary>
+    private WaveInEvent? _recordingWaveIn;
+    private WaveFileWriter? _waveFileWriter;
+    private Task? _recordingTask;
+    private string? _tempVideoPath;
+    private string? _tempAudioPath;
 
     public WebRtcService(ILogger<WebRtcService> logger, ILoggerFactory loggerFactory)
     {
@@ -1999,11 +2008,16 @@ public class WebRtcService : IWebRtcService
             _recordingOutputPath = outputPath;
             _isRecording = true;
 
+            // 临时文件名路径
+            _tempVideoPath = Path.ChangeExtension(outputPath,".avi");
+            _tempAudioPath = Path.ChangeExtension(outputPath,".wav");
             // 取帧率（优先使用屏幕共享设置）
             var fps = ScreenShareSettings?.FrameRate > 0 ? ScreenShareSettings.FrameRate : 15;
-            // 在后台线程运行录制，避免阻塞 UI
-            Task.Run(() => RecordScreen(outputPath, fps));
-            // 音频可以使用 NAudio 录制
+            // 并行启动视频和音频录制任务，避免阻塞 UI
+            var videoTask = Task.Run(() => RecordScreenVideo(_tempVideoPath!, fps));
+            // 音频录制
+            var audioTasck = Task.Run(() => RecordAudio(_tempAudioPath!));
+            _recordingTask = Task.WhenAll(videoTask,audioTasck);
 
             OnConnectionStateChanged?.Invoke("recording_started");
             _logger.LogInformation("开始录制: {Path}", outputPath);
@@ -2017,8 +2031,6 @@ public class WebRtcService : IWebRtcService
         
         return Task.CompletedTask;
     }
-
-
     
     /// <summary>
     /// 停止录制
@@ -2034,7 +2046,6 @@ public class WebRtcService : IWebRtcService
         try
         {
             _isRecording = false;
-            
             _logger.LogInformation("停止录制: {Path}", _recordingOutputPath);
             _recordingOutputPath = null;
             OnConnectionStateChanged?.Invoke("recording_stopped");
@@ -2052,7 +2063,7 @@ public class WebRtcService : IWebRtcService
     /// </summary>
     /// <param name="outputPath"></param>
     /// <param name="frameRate"></param>
-    private void RecordScreen(string outputPath, int frameRate)
+    private void RecordScreenVideo(string outputPath, int frameRate)
     {
         _logger.LogInformation("RecordScreen:start -> {Path} @ {Fps}fps", outputPath, frameRate);
 
@@ -2157,8 +2168,85 @@ public class WebRtcService : IWebRtcService
             }
         }
     }
+    /// <summary>
+    /// 录制音频
+    /// </summary>
+    /// <param name="outputPath"></param>
+    private void RecordAudio(string outputPath)
+    {
+        _logger.LogInformation("RecordVideo:start -> {Path}", outputPath);
+        try
+        {
+            // 优先使用单声道 48kHz 16bit
+            var waveFormat = new WaveFormat(48000, 16, 1);
 
+            _recordingWaveIn = new WaveInEvent
+            {
+                DeviceNumber = 0,
+                WaveFormat = waveFormat,
+                BufferMilliseconds = 50
+            };
+            // 创建 WaveFileWriter
+            _waveFileWriter = new WaveFileWriter(outputPath, waveFormat);
+            // 录制数据可用时写入文件
+            _recordingWaveIn.DataAvailable += (s, e) =>
+            {
+                try
+                {
+                    if(_waveFileWriter != null && e.BytesRecorded > 0)
+                    {
+                        _waveFileWriter.Write(e.Buffer, 0, e.BytesRecorded);
+                        _waveFileWriter.Flush();
+                    }
+                }
+                catch(Exception ex)
+                {
+                    _logger.LogWarning(ex, "录制音频数据写入失败");
+                }
+            };
+            // 录制停止时释放资源
+            _recordingWaveIn.RecordingStopped += (s, e) =>
+            {
+                try
+                {
+                    _waveFileWriter?.Flush();
+                    _waveFileWriter?.Dispose();
+                    _waveFileWriter = null;
+                }
+                catch(Exception ex)
+                {
+                    _logger.LogWarning(ex, "录制音频停止时释放 WaveFileWriter 失败");
+                }
+            };
+            // 开始录制
+            _recordingWaveIn.StartRecording();
 
+            while(_isRecording)
+            {
+                Thread.Sleep(100);
+            }
+
+            try
+            {
+                _recordingWaveIn.StartRecording();
+            }
+            catch(Exception ex)
+            {
+                _logger.LogWarning(ex, "录制音频停止时释放 WaveInEvent 失败");
+            }
+        }
+        catch(Exception ex)
+        {
+
+            _logger.LogError(ex, "录制音频失败");
+        }
+        finally
+        {
+            _recordingWaveIn ?.Dispose();
+            _recordingWaveIn = null;
+            _waveFileWriter = null;
+        }
+    }
     /// <summary>
     /// 释放资源 - 使用同步方式避免死锁
     /// </summary>
