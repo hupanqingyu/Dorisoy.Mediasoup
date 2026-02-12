@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -2035,19 +2036,76 @@ public class WebRtcService : IWebRtcService
     /// <summary>
     /// 停止录制
     /// </summary>
-    public Task StopRecordingAsync()
+    public async Task StopRecordingAsync()
     {
         if (!_isRecording)
         {
             _logger.LogWarning("未在录制中");
-            return Task.CompletedTask;
+            return;
         }
         
         try
         {
             _isRecording = false;
+            try
+            {
+                if(_recordingTask != null)
+                {
+                    // 等待录制任务完成
+                    var finished = await Task.WhenAny(_recordingTask, Task.Delay(TimeSpan.FromSeconds(5)));
+                    if(finished != _recordingTask)
+                    {
+                        _logger.LogWarning("录制任务未能在预期时间内完成");
+                    }
+                    else
+                    {
+                        await _recordingTask;
+                    }
+                }
+            }
+            catch(Exception ex)
+            {
+                _logger.LogError(ex, "录制任务异常");
+            }
             _logger.LogInformation("停止录制: {Path}", _recordingOutputPath);
+            // 合并视频和音频
+            if(!string.IsNullOrEmpty(_recordingOutputPath) &&
+            !string.IsNullOrEmpty(_tempVideoPath) &&
+            !string.IsNullOrEmpty(_tempAudioPath) &&
+            File.Exists(_tempVideoPath) && File.Exists(_tempAudioPath))
+            {
+                try
+                {
+                    // 合并音视频
+                    var merge = await MergeAudioVideoAsync(_tempVideoPath, _tempAudioPath, _recordingOutputPath);
+                    if(merge)
+                    {
+                        _logger.LogInformation("录制合并完成: {Output}", _recordingOutputPath);
+                        // 删除临时音视频文件
+                        try
+                        {
+                            File.Delete(_tempVideoPath);
+                            File.Delete(_tempAudioPath);
+                        }
+                        catch(Exception ex)
+                        {
+                            _logger.LogWarning(ex, "删除临时录制文件失败");
+                        }
+                    }
+                    else
+                    {
+                        _logger.LogWarning("录制合并失败，请检查 ffmpeg 是否可用或文件是否损坏");
+                    }
+                }
+                catch(Exception ex)
+                {
+                    _logger.LogError(ex, "合并录制文件时发生异常");
+                }
+            }
+
             _recordingOutputPath = null;
+            _tempVideoPath = null;
+            _tempAudioPath = null;
             OnConnectionStateChanged?.Invoke("recording_stopped");
         }
         catch (Exception ex)
@@ -2055,8 +2113,138 @@ public class WebRtcService : IWebRtcService
             _logger.LogError(ex, "停止录制失败");
             throw;
         }
-        
-        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 使用ffmpeg合并音频和视频
+    /// </summary>
+    /// <param name="videoPath"></param>
+    /// <param name="audioPath"></param>
+    /// <param name="outputPath"></param>
+    /// <param name="timeoutMs"></param>
+    /// <returns></returns>
+    private async Task<bool> MergeAudioVideoAsync(string videoPath, string audioPath, string outputPath, int timeoutMs = 120000)
+    {
+        if(string.IsNullOrEmpty(videoPath) || string.IsNullOrEmpty(audioPath) || string.IsNullOrEmpty(outputPath))
+        {
+            _logger.LogWarning("合并参数无效");
+            return false;
+        }
+
+        if(!File.Exists(videoPath) || !File.Exists(audioPath))
+        {
+            _logger.LogWarning("合并所需文件不存在: video={Video}, audio={Audio}", videoPath, audioPath);
+            return false;
+        }
+        // 检查 ffmpeg 可执行文件
+        var ffmpegExe = LocateFfmpegExecutable();
+        if(ffmpegExe == null)
+        {
+            _logger.LogError("未找到 ffmpeg 可执行文件，请安装 ffmpeg 并确保其在 PATH 中或与可执行文件同目录");
+            return false;
+        }
+
+        /**合并参数ffmpeg 命令行参数说明：
+            -y 覆盖输出文件覆盖输出文件
+            - i 输入文件
+            - c:v copy 视频流直接复制
+            - c:a aac 音频编码为 AAC
+            -b:a 128k 音频码率
+            -movflags + faststart 优化 MP4 播放
+            - shortest 以最短流为准结束
+        **/
+        var args = $"-y -i \"{videoPath}\" -i \"{audioPath}\" -c:v copy -c:a aac -b:a 128k -movflags +faststart -shortest \"{outputPath}\"";
+        // 创建进程参数
+        var psi = new ProcessStartInfo
+        {
+            FileName = ffmpegExe,
+            Arguments = args,
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true
+        };
+
+        try
+        {
+            using var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
+            var sw = new StringWriter();
+            proc.ErrorDataReceived += (s, e) => { if(e.Data != null) sw.WriteLine(e.Data); };
+            proc.OutputDataReceived += (s, e) => { };
+
+            proc.Start();
+            proc.BeginErrorReadLine();
+            proc.BeginOutputReadLine();
+            // 等待进程退出
+            var waitForExit = await Task.Run(() => proc.WaitForExit(timeoutMs));
+            if(!waitForExit)
+            {
+                try
+                {
+                    // 强制结束进程
+                    proc.Kill(true);
+                }
+                catch { }
+                _logger.LogWarning("ffmpeg 合并超时 ({Timeout}ms)。ffmpeg 输出：\n{Output}", timeoutMs, sw.ToString());
+                return false;
+            }
+
+            if(proc.ExitCode != 0)
+            {
+                _logger.LogWarning("ffmpeg 合并失败，ExitCode={Code}。ffmpeg 输出：\n{Output}", proc.ExitCode, sw.ToString());
+                return false;
+            }
+
+            _logger.LogDebug("ffmpeg 合并完成，输出：\n{Output}", sw.ToString());
+            return true;
+        }
+        catch(Exception ex)
+        {
+            _logger.LogError(ex, "调用 ffmpeg 合并音视频时发生异常");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 寻找 ffmpeg 可执行文件
+    /// </summary>
+    private static string? LocateFfmpegExecutable()
+    {
+        try
+        {
+            // 检查 ffmpeg 可执行文件
+            var psi = new ProcessStartInfo
+            {
+                FileName = "ffmpeg",
+                Arguments = "-version",
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            
+            using var p = Process.Start(psi);
+            if(p != null)
+            {
+                if(p.WaitForExit(1500) && p.ExitCode == 0)
+                {
+                    return "ffmpeg"; // 可以直接在 PATH 中调用
+                }
+            }
+        }
+        catch { }
+
+        try
+        {
+            // 检查当前目录
+            var baseDir = AppContext.BaseDirectory ?? Environment.CurrentDirectory;
+            var candidate = Path.Combine(baseDir, "ffmpeg.exe");
+            if(File.Exists(candidate))
+                return candidate;
+        }
+        catch { }
+
+        return null;
     }
     /// <summary>
     /// 录制屏幕
